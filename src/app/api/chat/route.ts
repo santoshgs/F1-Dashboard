@@ -88,7 +88,14 @@ export async function POST(request: Request) {
       { status: 503 },
     );
 
-  const gateway = new OpenAI({ apiKey, baseURL: "https://api.thesys.dev/v1/embed" });
+  // Every model call of this turn carries the thread ID as the Gateway session ID, so the
+  // thread's turns show as one session in the console. The schema above already keeps it to
+  // 1 to 256 header-safe characters.
+  const gateway = new OpenAI({
+    apiKey,
+    baseURL: "https://api.thesys.dev/v1/embed",
+    defaultHeaders: { "x-thesys-session-id": threadId },
+  });
   // App-owned function tools, sent as the request's `tools` because the Gateway system prompt
   // carries no tool definitions. The loop runs only the names registered here.
   const tools = f1FunctionTools();
