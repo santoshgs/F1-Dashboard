@@ -24,4 +24,7 @@
 		// see https://opennext.js.org/cloudflare/howtos/image
 		"binding": "IMAGES"
 	}
+  "vars": {
+    "OPENUI_MODEL": "google/gemini-3.5-flash-free"
+  }
 }
