@@ -53,17 +53,32 @@ export function openf1Url(endpoint: string, params: Params = {}) {
   return `${OPENF1_BASE}/${endpoint}${query ? `?${query}` : ""}`;
 }
 
-function cachePath(url: string) {
+function cacheKey(url: string) {
   const endpoint = new URL(url).pathname.split("/").pop() ?? "misc";
   const hash = createHash("sha1").update(url).digest("hex").slice(0, 16);
+  return { endpoint, hash };
+}
+
+function cachePath(url: string) {
+  const { endpoint, hash } = cacheKey(url);
   return resolve(CACHE_DIR, endpoint, `${hash}.json`);
 }
 
 type CacheEntry = { url: string; fetchedAt: number; final: boolean; data: unknown[] };
 
-async function readCache(path: string): Promise<CacheEntry | null> {
+async function readCache(path: string, url: string): Promise<CacheEntry | null> {
   try {
     return JSON.parse(await readFile(path, "utf8")) as CacheEntry;
+  } catch {}
+  try {
+    const { getCloudflareContext } = await import("@opennextjs/cloudflare");
+    const { env } = getCloudflareContext();
+    const assets = (env as { ASSETS?: { fetch: (input: RequestInfo | URL) => Promise<Response> } }).ASSETS;
+    if (!assets) return null;
+    const { endpoint, hash } = cacheKey(url);
+    const res = await assets.fetch(new URL(`/data/openf1/${endpoint}/${hash}.json`, "https://assets.local"));
+    if (!res.ok) return null;
+    return (await res.json()) as CacheEntry;
   } catch {
     return null;
   }
