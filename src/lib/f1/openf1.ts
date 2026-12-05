@@ -110,7 +110,7 @@ export async function openf1<T = Record<string, unknown>>(
   const url = openf1Url(endpoint, params);
   const path = cachePath(url);
   const ttlMs = (options.ttl ?? 600) * 1000;
-  const cached = memory.get(url) ?? (await readCache(path));
+  const cached = memory.get(url) ?? (await readCache(path, url));
   if (cached) memory.set(url, cached);
   const fresh =
     cached && (cached.final || options.offline || Date.now() - cached.fetchedAt < ttlMs);
