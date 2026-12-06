@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "f1-cache-do",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-03",
+  "durable_objects": {
+    "bindings": [{ "name": "F1_CACHE", "class_name": "F1CacheDO" }]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["F1CacheDO"] }
+  ]
+}
