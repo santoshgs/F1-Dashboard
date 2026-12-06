@@ -67,14 +67,14 @@ async function readCache(path: string, url: string): Promise<CacheEntry | null> 
     const { getCloudflareContext } = await import("@opennextjs/cloudflare");
     const { env } = getCloudflareContext();
     const cfEnv = env as { ASSETS?: Fetcher; F1_CACHE_SERVICE?: Fetcher };
-    if (cfEnv.ASSETS) {
-      const { endpoint, hash } = cacheKey(url);
-      const res = await cfEnv.ASSETS.fetch(new URL(`/data/openf1/${endpoint}/${hash}.json`, "https://assets.local"));
-      if (res.ok) return (await res.json()) as CacheEntry;
-    }
     if (cfEnv.F1_CACHE_SERVICE) {
-      const res = await cfEnv.F1_CACHE_SERVICE.fetch(`https://cache.local/cache?url=${encodeURIComponent(url)}`);
-      if (res.ok) return (await res.json()) as CacheEntry;
+     const res = await cfEnv.F1_CACHE_SERVICE.fetch(`https://cache.local/cache?url=${encodeURIComponent(url)}`);
+    if (res.ok) return (await res.json()) as CacheEntry;
+    }
+    if (cfEnv.ASSETS) {
+     const { endpoint, hash } = cacheKey(url);
+     const res = await cfEnv.ASSETS.fetch(new URL(`/data/openf1/${endpoint}/${hash}.json`, "https://assets.local"));
+    if (res.ok) return (await res.json()) as CacheEntry;
     }
     return null;
   } catch {
