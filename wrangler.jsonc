@@ -13,18 +13,18 @@
 	},
 	"services": [
 		{
-			// Self-reference service binding, the service name must match the worker name
-			// see https://opennext.js.org/cloudflare/caching
 			"binding": "WORKER_SELF_REFERENCE",
 			"service": "f1-dashboard"
+		},
+		{
+			"binding": "F1_CACHE_SERVICE",
+			"service": "f1-cache-do"
 		}
 	],
 	"images": {
-		// Enable image optimization
-		// see https://opennext.js.org/cloudflare/howtos/image
 		"binding": "IMAGES"
 	},
-    "vars": {
-    "OPENUI_MODEL": "google/gemini-3.5-flash-free"
-    }
+	"vars": {
+		"OPENUI_MODEL": "google/gemini-3.5-flash-free"
+	}
 }

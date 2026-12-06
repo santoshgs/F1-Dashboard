@@ -3,20 +3,13 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { invalidateOpenf1Token, openf1Token } from "./openf1-auth";
 
-// OpenF1 client: one throttled request queue per process and a disk/static-asset cache under
-// data/openf1 (and public/data/openf1 on Cloudflare Workers). Finished sessions never change, so
-// their responses are cached forever; non-final lists use stale-while-revalidate so cold starts
-// return cached data immediately while refreshing in the background.
-
 export const OPENF1_BASE = "https://api.openf1.org/v1";
 const CACHE_DIR = resolve(process.cwd(), "data/openf1");
 
-// The free tier allows 3 requests per second and 30 per minute. A sliding window keeps us under
-// both while still letting a single question's few requests go out in a burst.
 const PER_SECOND = 3;
 const PER_MINUTE = Number(process.env.OPENF1_PER_MINUTE ?? 28);
 const sent: number[] = [];
-let nextSlot = 0; // set after a 429 to pause the whole queue
+let nextSlot = 0;
 let queue = Promise.resolve();
 function takeSlot() {
   const turn = queue.then(async () => {
@@ -39,7 +32,6 @@ function takeSlot() {
 export type Params = Record<string, string | number | undefined>;
 
 export function openf1Url(endpoint: string, params: Params = {}) {
-  // OpenF1 filters look like `date>=...`, so the operator is part of the key.
   const query = Object.entries(params)
     .filter(([, v]) => v !== undefined)
     .sort(([a], [b]) => a.localeCompare(b))
@@ -65,6 +57,7 @@ function cachePath(url: string) {
 }
 
 type CacheEntry = { url: string; fetchedAt: number; final: boolean; data: unknown[] };
+type Fetcher = { fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> };
 
 async function readCache(path: string, url: string): Promise<CacheEntry | null> {
   try {
@@ -73,12 +66,17 @@ async function readCache(path: string, url: string): Promise<CacheEntry | null> 
   try {
     const { getCloudflareContext } = await import("@opennextjs/cloudflare");
     const { env } = getCloudflareContext();
-    const assets = (env as { ASSETS?: { fetch: (input: RequestInfo | URL) => Promise<Response> } }).ASSETS;
-    if (!assets) return null;
-    const { endpoint, hash } = cacheKey(url);
-    const res = await assets.fetch(new URL(`/data/openf1/${endpoint}/${hash}.json`, "https://assets.local"));
-    if (!res.ok) return null;
-    return (await res.json()) as CacheEntry;
+    const cfEnv = env as { ASSETS?: Fetcher; F1_CACHE_SERVICE?: Fetcher };
+    if (cfEnv.ASSETS) {
+      const { endpoint, hash } = cacheKey(url);
+      const res = await cfEnv.ASSETS.fetch(new URL(`/data/openf1/${endpoint}/${hash}.json`, "https://assets.local"));
+      if (res.ok) return (await res.json()) as CacheEntry;
+    }
+    if (cfEnv.F1_CACHE_SERVICE) {
+      const res = await cfEnv.F1_CACHE_SERVICE.fetch(`https://cache.local/cache?url=${encodeURIComponent(url)}`);
+      if (res.ok) return (await res.json()) as CacheEntry;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -88,20 +86,15 @@ const inflight = new Map<string, Promise<unknown[]>>();
 const memory = new Map<string, CacheEntry>();
 
 export interface FetchOptions {
-  /** The data can no longer change (a finished session). Cached forever. */
   final?: boolean;
-  /** Seconds a non-final cached copy stays fresh (default 10 minutes). */
   ttl?: number;
   signal?: AbortSignal;
-  /** Serve only from cache; never hit the network. */
   offline?: boolean;
 }
 
 export class OpenF1Error extends Error {}
-/** OpenF1 closes its free API, past sessions included, while a session is live. */
 export class OpenF1LiveSessionError extends OpenF1Error {}
 
-/** GET an OpenF1 endpoint. A 404 "No results found" is an empty list, not an error. */
 export async function openf1<T = Record<string, unknown>>(
   endpoint: string,
   params: Params = {},
@@ -125,7 +118,20 @@ export async function openf1<T = Record<string, unknown>>(
         const data = await fetchWithRetry(url, background ? undefined : options.signal);
         const entry: CacheEntry = { url, fetchedAt: Date.now(), final: !!options.final, data };
         memory.set(url, entry);
-        // Hosts with a read-only filesystem keep the in-memory copy only.
+        try {
+          const { getCloudflareContext } = await import("@opennextjs/cloudflare");
+          const { env, ctx } = getCloudflareContext();
+          const cacheSvc = (env as { F1_CACHE_SERVICE?: Fetcher }).F1_CACHE_SERVICE;
+          if (cacheSvc) {
+            ctx.waitUntil(
+              cacheSvc.fetch("https://cache.local/cache", {
+                method: "PUT",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(entry),
+              }).catch(() => {}),
+            );
+          }
+        } catch {}
         try {
           await mkdir(dirname(path), { recursive: true });
           const tmp = `${path}.${process.pid}.tmp`;
@@ -134,7 +140,7 @@ export async function openf1<T = Record<string, unknown>>(
         } catch {}
         return data;
       } catch (error) {
-        if (cached) return cached.data; // stale beats nothing
+        if (cached) return cached.data;
         throw error;
       } finally {
         inflight.delete(url);
@@ -144,7 +150,6 @@ export async function openf1<T = Record<string, unknown>>(
     return request as Promise<T[]>;
   };
 
-  // Serve stale snapshot/cache immediately and refresh in the background
   if (cached) {
     try {
       const { getCloudflareContext } = await import("@opennextjs/cloudflare");
@@ -183,7 +188,6 @@ async function fetchWithRetry(url: string, signal?: AbortSignal): Promise<unknow
       continue;
     }
     if (response.status === 404) return [];
-    // An expired or revoked token: fetch a new one and retry once.
     if (response.status === 401 && token && !renewedToken) {
       invalidateOpenf1Token(token);
       renewedToken = true;
@@ -194,7 +198,6 @@ async function fetchWithRetry(url: string, signal?: AbortSignal): Promise<unknow
     if (response.status === 429 || response.status >= 500) {
       if (attempt >= 4) throw new OpenF1Error(`OpenF1 HTTP ${response.status}. Try again shortly.`);
       const retryAfter = Number(response.headers.get("retry-after"));
-      // Push the whole queue back, so other requests wait too.
       const pause = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : backoff;
       nextSlot = Math.max(nextSlot, Date.now() + pause);
       backoff *= 2;
