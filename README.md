@@ -7,16 +7,25 @@ It grew out of the [conversational analytics cookbook](https://github.com/thesys
 
 ## Cloudflare Workers Deployment (Fork Enhancements)
 
-This fork extends [thesysdev/openui-f1-dashboard](https://github.com/thesysdev/openui-f1-dashboard) to run for free on **Cloudflare Workers** with pre-cached OpenF1 data and automated updates:
+This fork extends [thesysdev/openui-f1-dashboard](https://github.com/thesysdev/openui-f1-dashboard) to run on **Cloudflare Workers** (free tier) with sub-second cold starts and automated data updates:
 
-- **OpenNext Cloudflare adapter (`wrangler.jsonc`):** Configured `@opennextjs/cloudflare` and `wrangler` (with `next` bumped to `>=16.4.5`, `package-lock.json` in place of `pnpm-lock.yaml`, and `OPENUI_MODEL` set to `google/gemini-3.5-flash-free` under `vars`).
+- **OpenNext Cloudflare adapter (`wrangler.jsonc`):** Configured `@opennextjs/cloudflare` and `wrangler` (`next >= 16.4.5`, `package-lock.json` instead of `pnpm-lock.yaml`, and `OPENUI_MODEL` set to `google/gemini-3.5-flash-free` in `vars`).
 - **Build & deploy settings (Cloudflare Workers & Pages):**
   - **Build command:** `npm run generate && npx opennextjs-cloudflare build`
   - **Deploy command:** `npx opennextjs-cloudflare deploy`
   - **Runtime secret:** Add `THESYS_API_KEY` under **Settings → Variables and Secrets**.
-- **Edge-cached OpenF1 snapshot (`public/data/openf1`):** Updated `readCache()` in `src/lib/f1/openf1.ts` to fall back to `getCloudflareContext().env.ASSETS` when a local filesystem isn't available, serving cached 2026 sessions from Cloudflare static assets without hitting OpenF1 rate limits on cold starts.
-- **Automated snapshot refresh (`.github/workflows/refresh-f1-snapshot.yml`):** Runs `npm run snapshot:f1` every Monday at `08:00 UTC` (or manually via **Run workflow** in the Actions tab), syncs `data/openf1` to `public/data/openf1`, and commits updates to `main`.
+- **Persistent SQLite Durable Object cache (`f1-cache-do`):** Bound via the `F1_CACHE_SERVICE` Service Binding (`F1CacheDO` with SQLite storage). OpenF1 responses are persisted across Worker restarts so cold isolates don't re-hit `api.openf1.org`.
+- **Edge-cached snapshot & stale-while-revalidate (`src/lib/f1/openf1.ts`):** `readCache()` checks `F1_CACHE_SERVICE` and falls back to `env.ASSETS` (`public/data/openf1`), returning cached data immediately while refreshing stale non-final endpoints in the background via `ctx.waitUntil()`.
+- **Automated snapshot refresh (`.github/workflows/refresh-f1-snapshot.yml`):** Runs `npm run snapshot:f1` every Monday at `08:00 UTC` (or manually via **Run workflow** in the Actions tab), syncs `data/openf1` to `public/data/openf1`, and pushes updates to `main`.
+- **Access control:** Protected behind Cloudflare Access (`*.cloudflareaccess.com`).
 
+### Syncing with Upstream
+
+```bash
+git remote add upstream [https://github.com/thesysdev/openui-f1-dashboard.git](https://github.com/thesysdev/openui-f1-dashboard.git)   # one-time
+git fetch upstream
+git merge upstream/main
+git push origin main
 ### Syncing with Upstream
 
 ```bash
