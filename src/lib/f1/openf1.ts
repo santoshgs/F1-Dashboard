@@ -3,10 +3,10 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { invalidateOpenf1Token, openf1Token } from "./openf1-auth";
 
-// OpenF1 client: one throttled request queue per process and a disk cache under data/openf1.
-// Finished sessions never change, so their responses are cached forever; calendar lists get a
-// short TTL. When OpenF1 is unreachable or rate limited, a stale cached copy is served instead,
-// which is what lets `npm run snapshot:f1` make the tools work offline.
+// OpenF1 client: one throttled request queue per process and a disk/static-asset cache under
+// data/openf1 (and public/data/openf1 on Cloudflare Workers). Finished sessions never change, so
+// their responses are cached forever; non-final lists use stale-while-revalidate so cold starts
+// return cached data immediately while refreshing in the background.
 
 export const OPENF1_BASE = "https://api.openf1.org/v1";
 const CACHE_DIR = resolve(process.cwd(), "data/openf1");
@@ -117,30 +117,45 @@ export async function openf1<T = Record<string, unknown>>(
   if (fresh && cached) return cached.data as T[];
   if (options.offline) throw new OpenF1Error(`Not in the local snapshot: ${url}`);
 
-  const pending = inflight.get(url);
-  if (pending) return pending as Promise<T[]>;
-  const request = (async () => {
-    try {
-      const data = await fetchWithRetry(url, options.signal);
-      const entry: CacheEntry = { url, fetchedAt: Date.now(), final: !!options.final, data };
-      memory.set(url, entry);
-      // Hosts with a read-only filesystem (e.g. Vercel) keep the in-memory copy only.
+  const refresh = (background = false) => {
+    const pending = inflight.get(url);
+    if (pending) return pending as Promise<T[]>;
+    const request = (async () => {
       try {
-        await mkdir(dirname(path), { recursive: true });
-        const tmp = `${path}.${process.pid}.tmp`;
-        await writeFile(tmp, JSON.stringify(entry));
-        await rename(tmp, path);
-      } catch {}
-      return data;
-    } catch (error) {
-      if (cached) return cached.data; // stale beats nothing
-      throw error;
-    } finally {
-      inflight.delete(url);
+        const data = await fetchWithRetry(url, background ? undefined : options.signal);
+        const entry: CacheEntry = { url, fetchedAt: Date.now(), final: !!options.final, data };
+        memory.set(url, entry);
+        // Hosts with a read-only filesystem keep the in-memory copy only.
+        try {
+          await mkdir(dirname(path), { recursive: true });
+          const tmp = `${path}.${process.pid}.tmp`;
+          await writeFile(tmp, JSON.stringify(entry));
+          await rename(tmp, path);
+        } catch {}
+        return data;
+      } catch (error) {
+        if (cached) return cached.data; // stale beats nothing
+        throw error;
+      } finally {
+        inflight.delete(url);
+      }
+    })();
+    inflight.set(url, request);
+    return request as Promise<T[]>;
+  };
+
+  // Serve stale snapshot/cache immediately and refresh in the background
+  if (cached) {
+    try {
+      const { getCloudflareContext } = await import("@opennextjs/cloudflare");
+      getCloudflareContext().ctx.waitUntil(refresh(true).catch(() => {}));
+    } catch {
+      void refresh(true).catch(() => {});
     }
-  })();
-  inflight.set(url, request);
-  return request as Promise<T[]>;
+    return cached.data as T[];
+  }
+
+  return refresh(false);
 }
 
 async function fetchWithRetry(url: string, signal?: AbortSignal): Promise<unknown[]> {
